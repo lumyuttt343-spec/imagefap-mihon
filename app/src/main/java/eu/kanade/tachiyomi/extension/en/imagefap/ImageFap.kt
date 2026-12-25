@@ -21,27 +21,28 @@ class ImageFap : HttpSource() {
     override val supportsLatest = true
 
     private fun fetch(url: String, referer: String? = null): Document {
-        val builder = Request.Builder()
+        val request = Request.Builder()
             .url(url)
             .headers(headers)
+            .apply {
+                if (referer != null) header("Referer", referer)
+            }
+            .build()
 
-        if (referer != null) {
-            builder.header("Referer", referer)
-        }
-
-        val html = client.newCall(builder.build()).execute().use {
+        val html = client.newCall(request).execute().use {
             it.body?.string() ?: ""
         }
 
         return Jsoup.parse(html, url)
     }
 
-    private fun getImageUrl(image: Element): String? {
+    private fun imageUrl(element: Element): String? {
         val raw = listOf(
-            image.attr("data-src"),
-            image.attr("data-original"),
-            image.attr("data-lazy-src"),
-            image.attr("src")
+            element.attr("original"),
+            element.attr("data-original"),
+            element.attr("data-src"),
+            element.attr("data-lazy-src"),
+            element.attr("src")
         ).firstOrNull {
             it.isNotBlank() && !it.startsWith("data:")
         } ?: return null
@@ -49,40 +50,40 @@ class ImageFap : HttpSource() {
         return when {
             raw.startsWith("http") -> raw
             raw.startsWith("//") -> "https:$raw"
-            raw.startsWith("/") -> baseUrl + raw
+            raw.startsWith("/") -> "$baseUrl$raw"
             else -> "$baseUrl/$raw"
         }
     }
 
     private fun parseGalleries(document: Document): List<SManga> {
         return document.select("a[href]")
-            .mapNotNull { element ->
-                val href = element.absUrl("href").substringBefore("#")
+            .mapNotNull { link ->
+                val href = link.absUrl("href").substringBefore("#")
                 val path = href.substringBefore("?").lowercase()
 
                 val isGallery =
                     path.contains("/gallery/") ||
-                    path.contains("/pictures/") ||
-                    (path.endsWith("/gallery.php") &&
-                        Regex("[?&]gid=\\d+").containsMatchIn(href))
+                    Regex("[?&]gid=\\d+").containsMatchIn(href)
 
-                if (href.isBlank() || !isGallery) {
+                if (!isGallery || href.isBlank()) {
                     return@mapNotNull null
                 }
 
-                val image = element.selectFirst("img")
-                val title = element.text().trim()
-                    .ifBlank { image?.attr("alt").orEmpty() }
-                    .ifBlank { image?.attr("title").orEmpty() }
-                    .ifBlank { element.attr("title").trim() }
+                val img = link.selectFirst("img")
+                val title = link.text().trim()
+                    .ifBlank { img?.attr("alt").orEmpty() }
+                    .ifBlank { img?.attr("title").orEmpty() }
+                    .ifBlank { link.attr("title").trim() }
 
                 if (title.isBlank()) return@mapNotNull null
+
+                val cover = imageUrl(link)
+                    ?: img?.let { imageUrl(it) }
 
                 SManga.create().apply {
                     url = href
                     this.title = title
-                    val thumbnail: String? = if (image == null) null else getImageUrl(image)
-thumbnail_url = thumbnail
+                    thumbnail_url = cover
                 }
             }
             .distinctBy { it.url }
@@ -162,7 +163,7 @@ thumbnail_url = thumbnail
         return this
     }
 
-        override suspend fun getPageList(chapter: SChapter): List<Page> {
+    override suspend fun getPageList(chapter: SChapter): List<Page> {
         val gallery = fetch(chapter.url)
 
         val onePageLink = gallery.select("a[href]")
@@ -170,44 +171,41 @@ thumbnail_url = thumbnail
                 it.text().contains("One Page", ignoreCase = true)
             }?.absUrl("href")
 
-        val galleryPage = if (onePageLink != null) {
+        val galleryDocument = if (onePageLink != null) {
             fetch(onePageLink, chapter.url)
         } else {
             gallery
         }
 
-        val photoLinks = galleryPage.select("a[href]")
+        val photoLinks = galleryDocument.select("a[href]")
             .map { it.absUrl("href") }
             .filter { it.contains("/photo/") }
             .distinct()
 
         val pages = mutableListOf<Page>()
-        var imageIndex = 0
 
-        while (imageIndex < photoLinks.size) {
-            val photo = fetch(
-                photoLinks[imageIndex],
-                galleryPage.location()
+        for (photoUrl in photoLinks) {
+            val photo = fetch(photoUrl, galleryDocument.location())
+
+            val imageLinks = photo.select(
+                ".thumbs > li > a[original], a[original]"
             )
 
-            val fullImages = photo.select("a[href]")
-                .map { it.absUrl("href") }
-                .filter {
-                    it.startsWith(
-                        "https://cdn.imagefap.com/images/full/"
+            for (link in imageLinks) {
+                val fullUrl = imageUrl(link) ?: continue
+
+                if (!fullUrl.contains("/images/full/")) continue
+
+                pages.add(
+                    Page(
+                        pages.size,
+                        photoUrl,
+                        fullUrl
                     )
-                }
-                .distinct()
-
-            if (fullImages.isEmpty()) break
-
-            for (imageUrl in fullImages) {
-                pages.add(Page(pages.size, imageUrl = imageUrl))
+                )
             }
-
-            imageIndex += fullImages.size
         }
 
-        return pages
+        return pages.distinctBy { it.imageUrl }
     }
 }

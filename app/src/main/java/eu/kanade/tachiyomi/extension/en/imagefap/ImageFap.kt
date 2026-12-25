@@ -1,3 +1,4 @@
+
 package eu.kanade.tachiyomi.extension.en.imagefap
 
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -11,6 +12,7 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.io.IOException
 import java.net.URLEncoder
 
 class ImageFap : HttpSource() {
@@ -29,8 +31,11 @@ class ImageFap : HttpSource() {
             }
             .build()
 
-        val html = client.newCall(request).execute().use {
-            it.body?.string() ?: ""
+        val html = client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("ImageFap HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
         }
 
         return Jsoup.parse(html, url)
@@ -40,7 +45,7 @@ class ImageFap : HttpSource() {
         if (raw.isBlank() || raw.startsWith("data:")) return null
 
         return when {
-            raw.startsWith("http") -> raw
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
             raw.startsWith("//") -> "https:$raw"
             raw.startsWith("/") -> "$baseUrl$raw"
             else -> "$baseUrl/$raw"
@@ -51,14 +56,15 @@ class ImageFap : HttpSource() {
         val attributes = listOf(
             "original",
             "data-original",
+            "data-f-src",
             "data-src",
             "data-lazy-src",
             "src"
         )
 
         for (attribute in attributes) {
-            val result = absoluteUrl(element.attr(attribute))
-            if (result != null) return result
+            val candidate: String? = absoluteUrl(element.attr(attribute))
+            if (candidate != null) return candidate
         }
 
         return null
@@ -74,11 +80,6 @@ class ImageFap : HttpSource() {
         }
     }
 
-    private fun galleryUrl(url: String): String {
-        val id = galleryId(url) ?: return url
-        return "$baseUrl/gallery/$id"
-    }
-
     private fun parseGalleries(document: Document): List<SManga> {
         return document.select("a[href]")
             .mapNotNull { link ->
@@ -86,12 +87,13 @@ class ImageFap : HttpSource() {
                     .substringBefore("#")
 
                 val id = galleryId(href) ?: return@mapNotNull null
-                val canonicalUrl = "$baseUrl/gallery/$id"
-
                 val img = link.selectFirst("img")
 
-                val cover = img?.let { imageUrl(it) }
-                    ?: imageUrl(link)
+                val cover: String? = if (img == null) {
+                    imageUrl(link)
+                } else {
+                    imageUrl(img) ?: imageUrl(link)
+                }
 
                 val title = link.text().trim()
                     .ifBlank { img?.attr("alt").orEmpty() }
@@ -100,7 +102,7 @@ class ImageFap : HttpSource() {
                     .ifBlank { "Gallery $id" }
 
                 SManga.create().apply {
-                    url = canonicalUrl
+                    url = "$baseUrl/gallery/$id"
                     this.title = title
                     thumbnail_url = cover
                 }
@@ -147,7 +149,7 @@ class ImageFap : HttpSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean
     ): SMangaUpdate {
-        val document = if (fetchDetails || fetchChapters) {
+        val document: Document? = if (fetchDetails || fetchChapters) {
             fetch(manga.url)
         } else {
             null
@@ -187,117 +189,104 @@ class ImageFap : HttpSource() {
         return this
     }
 
-    private fun appendImages(
+    private fun photoLinks(document: Document): List<String> {
+        return document.select("a[href*=/photo/]")
+            .map { it.absUrl("href") }
+            .filter { it.startsWith("$baseUrl/photo/") }
+            .distinct()
+    }
+
+    private fun fullImageUrls(document: Document): List<String> {
+        return document.select("#_navi_cavi a[href], a[href]")
+            .map { it.attr("href").trim() }
+            .filter {
+                it.startsWith("https://cdn.imagefap.com/images/full/") ||
+                    it.startsWith("http://cdn.imagefap.com/images/full/")
+            }
+            .distinct()
+    }
+
+    private fun appendFullImages(
         document: Document,
         referer: String,
         pages: MutableList<Page>,
         seen: MutableSet<String>
-    ) {
-        val elements = document.select(
-            "a[original], img[original], .thumbs a, .thumbs img"
-        )
+    ): Int {
+        val urls = fullImageUrls(document)
 
-        for (element in elements) {
-            val fullUrl = imageUrl(element)
-                ?: element.selectFirst("img")?.let { imageUrl(it) }
-                ?: continue
-
-            if (!fullUrl.contains("/images/full/")) continue
-            if (!seen.add(fullUrl)) continue
-
-            pages.add(
-                Page(
-                    pages.size,
-                    referer,
-                    fullUrl
+        for (url in urls) {
+            if (seen.add(url)) {
+                pages.add(
+                    Page(
+                        pages.size,
+                        referer,
+                        url
+                    )
                 )
-            )
+            }
         }
+
+        return urls.size
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val id = galleryId(chapter.url) ?: return emptyList()
-        val gallery = fetch("$baseUrl/gallery/$id")
 
-        val onePageUrl =
-            "$baseUrl/gallery/$id?gid=$id&view=2"
+        val galleryUrl = "$baseUrl/gallery/$id"
+        val gallery = fetch(galleryUrl)
 
-        val onePage = fetch(onePageUrl, gallery.location())
+        val onePageUrl = "$galleryUrl?gid=$id&view=2"
+        val onePage = fetch(onePageUrl, galleryUrl)
 
         val pages = mutableListOf<Page>()
         val seen = mutableSetOf<String>()
 
-        // First try the gallery's One Page image list.
-        appendImages(
+        // First check whether the One Page view exposes signed image URLs.
+        appendFullImages(
             onePage,
             onePageUrl,
             pages,
             seen
         )
 
-        // If the One Page list does not expose full images,
-        // read the individual photo pages.
-        if (pages.isEmpty()) {
-            val photoLinks = (
-                onePage.select("a[href*=/photo/]")
-                    .map { it.absUrl("href") } +
-                gallery.select("a[href*=/photo/]")
-                    .map { it.absUrl("href") }
-            ).distinct()
+        if (pages.isNotEmpty()) return pages
 
-            for (photoUrl in photoLinks) {
-                val photo = fetch(photoUrl, onePageUrl)
+        // Otherwise use the gallery's individual photo pages.
+        val photos = photoLinks(onePage)
+        if (photos.isEmpty()) return emptyList()
 
-                appendImages(
-                    photo,
-                    photoUrl,
-                    pages,
-                    seen
-                )
+        var imageIndex = 0
+        var attempts = 0
 
-                // ImageFap loads additional images in blocks of 24.
-                var lastImageId = photo.select(
-                    ".thumbs a[imageid], a[imageid]"
-                ).lastOrNull()?.attr("imageid").orEmpty()
+        while (imageIndex < photos.size && attempts < 200) {
+            val photoUrl = photos[imageIndex]
+            val photo = fetch(photoUrl, onePageUrl)
 
-                var offset = 24
-                var attempts = 0
+            val navigation = photo.selectFirst("#_navi_cavi")
+            val blockIndex = navigation
+                ?.attr("data-idx")
+                ?.toIntOrNull() ?: imageIndex
 
-                while (
-                    lastImageId.isNotBlank() &&
-                    attempts < 100
-                ) {
-                    val partialUrl =
-                        "$baseUrl/photo/$lastImageId/" +
-                        "?gid=$id&idx=$offset&partial=true"
+            val totalImages = navigation
+                ?.attr("data-total")
+                ?.toIntOrNull() ?: photos.size
 
-                    val partial = fetch(partialUrl, photoUrl)
-                    val previousCount = pages.size
+            // Do not use a block that belongs to a different image index.
+            if (blockIndex != imageIndex) break
 
-                    appendImages(
-                        partial,
-                        partialUrl,
-                        pages,
-                        seen
-                    )
+            val count = appendFullImages(
+                photo,
+                photoUrl,
+                pages,
+                seen
+            )
 
-                    val nextImageId = partial.select(
-                        ".thumbs a[imageid], a[imageid]"
-                    ).lastOrNull()?.attr("imageid").orEmpty()
+            if (count == 0) break
 
-                    if (
-                        pages.size == previousCount ||
-                        nextImageId.isBlank() ||
-                        nextImageId == lastImageId
-                    ) {
-                        break
-                    }
+            imageIndex += count
+            attempts++
 
-                    lastImageId = nextImageId
-                    offset += 24
-                    attempts++
-                }
-            }
+            if (imageIndex >= totalImages) break
         }
 
         return pages

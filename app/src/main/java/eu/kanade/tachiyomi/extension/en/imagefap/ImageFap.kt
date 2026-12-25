@@ -35,27 +35,32 @@ class ImageFap : HttpSource() {
     }
 
     private fun parseGalleries(document: Document): List<SManga> {
-        return document.select("a[href]")
-            .mapNotNull { element ->
-                val href = element.absUrl("href")
-                val title = element.text().trim()
-                val image = element.selectFirst("img")
+    return document.select("a[href]")
+        .mapNotNull { element ->
+            val href = element.absUrl("href").substringBefore("#")
+            val path = href.substringBefore("?").lowercase()
 
-                if (
-                    href.isBlank() ||
-                    title.isBlank() ||
-                    !href.contains("gallery", ignoreCase = true)
-                ) {
-                    null
-                } else {
-                    SManga.create().apply {
-                        url = href
-                        this.title = title
-                        thumbnail_url = image?.absUrl("src")
-                    }
-                }
+            val isGallery = path.contains("/gallery/") ||
+                path.contains("/pictures/") ||
+                (path.endsWith("/gallery.php") &&
+                    Regex("[?&]gid=\\d+").containsMatchIn(href))
+
+            if (href.isBlank() || !isGallery) return@mapNotNull null
+
+            val image = element.selectFirst("img")
+            val title = element.text().trim()
+                .ifBlank { image?.attr("alt")?.trim().orEmpty() }
+                .ifBlank { image?.attr("title")?.trim().orEmpty() }
+
+            if (title.isBlank()) return@mapNotNull null
+
+            SManga.create().apply {
+                url = href
+                this.title = title
+                thumbnail_url = image?.absUrl("src")
             }
-            .distinctBy { it.url }
+        }
+        .distinctBy { it.url }
     }
 
     override suspend fun getPopularManga(page: Int): MangasPage {

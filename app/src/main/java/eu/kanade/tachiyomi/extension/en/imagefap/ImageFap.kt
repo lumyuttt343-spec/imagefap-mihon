@@ -52,7 +52,6 @@ class ImageFap : HttpSource() {
                         url = href
                         this.title = title
                         thumbnail_url = image?.absUrl("src")
-                        contentRating = SManga.ContentRating.Adults
                     }
                 }
             }
@@ -116,7 +115,6 @@ class ImageFap : HttpSource() {
         description = document.selectFirst(
             ".description, .gallery-description"
         )?.text()
-        contentRating = SManga.ContentRating.Adults
         return this
     }
 
@@ -124,7 +122,7 @@ class ImageFap : HttpSource() {
         val document = fetch(chapter.url)
 
         return document.select("img[src]")
-            .mapNotNull { image ->
+            .mapIndexedNotNull { index, image ->
                 val imageUrl = image.absUrl("src")
                 if (
                     imageUrl.isBlank() ||
@@ -132,7 +130,7 @@ class ImageFap : HttpSource() {
                 ) {
                     null
                 } else {
-                    Page(imageUrl, imageUrl)
+                    Page(index, imageUrl = imageUrl)
                 }
             }
             .distinctBy { it.imageUrl }

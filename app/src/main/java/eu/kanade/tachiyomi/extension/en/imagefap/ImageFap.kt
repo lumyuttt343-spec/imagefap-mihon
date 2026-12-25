@@ -189,15 +189,24 @@ class ImageFap : HttpSource() {
         return this
     }
 
-    private fun photoLinks(document: Document): List<String> {
-        return document.select("a[href*=/photo/]")
-            .map { it.absUrl("href") }
-            .filter { it.startsWith("$baseUrl/photo/") }
+        private fun photoLinks(document: Document): List<String> {
+        return document.select("a[href]")
+            .mapNotNull { link ->
+                val url = link.absUrl("href")
+                if (
+                    url.startsWith("$baseUrl/photo/") &&
+                    Regex("""/photo/\d+/""").containsMatchIn(url)
+                ) {
+                    url
+                } else {
+                    null
+                }
+            }
             .distinct()
     }
 
     private fun fullImageUrls(document: Document): List<String> {
-        return document.select("#_navi_cavi a[href], a[href]")
+        return document.select("#_navi_cavi a[href]")
             .map { it.attr("href").trim() }
             .filter {
                 it.startsWith("https://cdn.imagefap.com/images/full/") ||
@@ -206,84 +215,55 @@ class ImageFap : HttpSource() {
             .distinct()
     }
 
-    private fun appendFullImages(
-        document: Document,
-        referer: String,
-        pages: MutableList<Page>,
-        seen: MutableSet<String>
-    ): Int {
-        val urls = fullImageUrls(document)
-
-        for (url in urls) {
-            if (seen.add(url)) {
-                pages.add(
-                    Page(
-                        pages.size,
-                        referer,
-                        url
-                    )
-                )
-            }
-        }
-
-        return urls.size
-    }
-
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val id = galleryId(chapter.url) ?: return emptyList()
-
         val galleryUrl = "$baseUrl/gallery/$id"
-        val gallery = fetch(galleryUrl)
-
         val onePageUrl = "$galleryUrl?gid=$id&view=2"
+
         val onePage = fetch(onePageUrl, galleryUrl)
+        val photos = photoLinks(onePage)
+
+        if (photos.isEmpty()) return emptyList()
 
         val pages = mutableListOf<Page>()
         val seen = mutableSetOf<String>()
 
-        // First check whether the One Page view exposes signed image URLs.
-        appendFullImages(
-            onePage,
-            onePageUrl,
-            pages,
-            seen
-        )
-
-        if (pages.isNotEmpty()) return pages
-
-        // Otherwise use the gallery's individual photo pages.
-        val photos = photoLinks(onePage)
-        if (photos.isEmpty()) return emptyList()
-
         var imageIndex = 0
+        var totalImages = photos.size
         var attempts = 0
 
-        while (imageIndex < photos.size && attempts < 200) {
-            val photoUrl = photos[imageIndex]
+        while (imageIndex < photos.size && attempts < photos.size) {
+            val photoUrl = photos.getOrNull(imageIndex) ?: break
             val photo = fetch(photoUrl, onePageUrl)
 
-            val navigation = photo.selectFirst("#_navi_cavi")
+            val navigation = photo.selectFirst("#_navi_cavi") ?: break
+
             val blockIndex = navigation
-                ?.attr("data-idx")
-                ?.toIntOrNull() ?: imageIndex
+                .attr("data-idx")
+                .toIntOrNull() ?: break
 
-            val totalImages = navigation
-                ?.attr("data-total")
-                ?.toIntOrNull() ?: photos.size
+            totalImages = navigation
+                .attr("data-total")
+                .toIntOrNull() ?: totalImages
 
-            // Do not use a block that belongs to a different image index.
             if (blockIndex != imageIndex) break
 
-            val count = appendFullImages(
-                photo,
-                photoUrl,
-                pages,
-                seen
-            )
+            val imageUrls = fullImageUrls(photo)
+            if (imageUrls.isEmpty()) break
 
-            if (count == 0) break
+            for (imageUrl in imageUrls) {
+                if (seen.add(imageUrl)) {
+                    pages.add(
+                        Page(
+                            pages.size,
+                            photoUrl,
+                            imageUrl
+                        )
+                    )
+                }
+            }
 
-            imageIndex += count
+            imageIndex += imageUrls.size
             attempts++
 
             if (imageIndex >= totalImages) break
@@ -291,4 +271,11 @@ class ImageFap : HttpSource() {
 
         return pages
     }
-}
+
+    override fun imageRequest(page: Page): Request {
+        return Request.Builder()
+            .url(page.imageUrl!!)
+            .headers(headers)
+            .header("Referer", page.url)
+            .build()
+    }

@@ -279,3 +279,4 @@ class ImageFap : HttpSource() {
             .header("Referer", page.url)
             .build()
     }
+}

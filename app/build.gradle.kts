@@ -27,7 +27,7 @@ android {
 }
 
 dependencies {
-    compileOnly("com.github.mihonapp:tachiyomix:1.6")
+    compileOnly("com.github.mihonapp:tachiyomix:1.6.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.18.3")
 }

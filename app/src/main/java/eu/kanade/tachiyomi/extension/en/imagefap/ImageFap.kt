@@ -64,13 +64,13 @@ class ImageFap : HttpSource() {
     }
 
     override suspend fun getPopularManga(page: Int): MangasPage {
-        val document = fetch("$baseUrl/pictures.php?page=$page")
+        val document = fetch("$baseUrl/gallery.php?type=0&gen=0&sort=pics&order=1&filter_size=&filter_date=&page=$page")
         val mangas = parseGalleries(document)
         return MangasPage(mangas, mangas.isNotEmpty())
     }
 
     override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val document = fetch("$baseUrl/pictures.php?sort=recent&page=$page")
+        val document = fetch("$baseUrl/gallery.php?type=0&gen=0&sort=date&order=1&filter_size=&filter_date=&page=$page")
         val mangas = parseGalleries(document)
         return MangasPage(mangas, mangas.isNotEmpty())
     }
@@ -81,7 +81,7 @@ class ImageFap : HttpSource() {
         filters: FilterList
     ): MangasPage {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val document = fetch("$baseUrl/search.php?search=$encoded&page=$page")
+        val document = fetch("$baseUrl/gallery.php?search=$encoded&type=0&page=$page")
         val mangas = parseGalleries(document)
         return MangasPage(mangas, mangas.isNotEmpty())
     }

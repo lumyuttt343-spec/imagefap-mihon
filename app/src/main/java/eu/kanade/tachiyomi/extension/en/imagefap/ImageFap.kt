@@ -163,25 +163,49 @@ thumbnail_url = thumbnail
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val gallery = fetch(chapter.url)
+    val gallery = fetch(chapter.url)
 
-        val photoLinks = gallery.select("a[href]")
+    val onePageLink = gallery.select("a[href]")
+        .firstOrNull {
+            it.text().trim().equals("One Page", ignoreCase = true)
+        }?.absUrl("href")
+
+    val galleryPage = if (onePageLink != null) {
+        fetch(onePageLink, chapter.url)
+    } else {
+        gallery
+    }
+
+    val photoLinks = galleryPage.select("a[href]")
+        .map { it.absUrl("href") }
+        .filter { it.contains("/photo/") }
+        .distinct()
+
+    val pages = mutableListOf<Page>()
+    var imageIndex = 0
+
+    while (imageIndex < photoLinks.size) {
+        val photoUrl = photoLinks[imageIndex]
+        val photo = fetch(photoUrl, chapter.url)
+
+        val fullImages = photo.select("a[href]")
             .map { it.absUrl("href") }
-            .filter { it.contains("/photo/") }
+            .filter {
+                it.startsWith("https://cdn.imagefap.com/images/full/")
+            }
             .distinct()
 
-        val pages = mutableListOf<Page>()
+        if (fullImages.isEmpty()) break
 
-        for (photoUrl in photoLinks) {
-            val photo = fetch(photoUrl, chapter.url)
+        for (imageUrl in fullImages) {
+            pages.add(Page(pages.size, imageUrl = imageUrl))
+        }
 
-            val fullImage = photo.select("a[href], img[src]")
-                .mapNotNull { element ->
-                    if (element.tagName() == "a") {
-                        element.absUrl("href")
-                    } else {
-                        element.absUrl("src")
-                    }
+        imageIndex += fullImages.size
+    }
+
+    return pages
+    }
                 }
                 .firstOrNull {
                     it.startsWith(

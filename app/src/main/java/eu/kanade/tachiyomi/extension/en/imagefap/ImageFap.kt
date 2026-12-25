@@ -77,8 +77,11 @@ class ImageFap : HttpSource() {
 
                 if (title.isBlank()) return@mapNotNull null
 
-                val cover = imageUrl(link)
-                    ?: img?.let { imageUrl(it) }
+                val cover: String? = if (img == null) {
+    imageUrl(link)
+} else {
+    imageUrl(link) ?: imageUrl(img)
+                }
 
                 SManga.create().apply {
                     url = href

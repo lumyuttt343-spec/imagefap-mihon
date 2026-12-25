@@ -81,7 +81,8 @@ class ImageFap : HttpSource() {
                 SManga.create().apply {
                     url = href
                     this.title = title
-                    thumbnail_url = image?.let { getImageUrl(it) }
+                    val thumbnail: String? = if (image == null) null else getImageUrl(image)
+thumbnail_url = thumbnail
                 }
             }
             .distinctBy { it.url }
